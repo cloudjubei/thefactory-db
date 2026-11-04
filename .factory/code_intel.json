@@ -149,8 +149,6 @@
           "CreateDatabaseOptions",
           "crypto/randomBytes",
           "pg/Pool",
-          "testcontainers/GenericContainer",
-          "testcontainers/Wait",
           "testcontainers/StartedTestContainer"
         ]
       },
@@ -160,8 +158,6 @@
           "LogLevel",
           "crypto/randomBytes",
           "pg/Pool",
-          "testcontainers/GenericContainer",
-          "testcontainers/Wait",
           "testcontainers/StartedTestContainer"
         ]
       },
@@ -221,8 +217,6 @@
           "CreateReusableDatabaseOptions",
           "crypto/randomBytes",
           "pg/Pool",
-          "testcontainers/GenericContainer",
-          "testcontainers/Wait",
           "testcontainers/StartedTestContainer"
         ]
       },
@@ -232,8 +226,6 @@
           "LogLevel",
           "crypto/randomBytes",
           "pg/Pool",
-          "testcontainers/GenericContainer",
-          "testcontainers/Wait",
           "testcontainers/StartedTestContainer"
         ]
       },
@@ -299,8 +291,6 @@
           "TheFactoryDb",
           "crypto/randomBytes",
           "pg/Pool",
-          "testcontainers/GenericContainer",
-          "testcontainers/Wait",
           "testcontainers/StartedTestContainer"
         ]
       },
@@ -321,8 +311,6 @@
           "DatabaseHandle",
           "crypto/randomBytes",
           "pg/Pool",
-          "testcontainers/GenericContainer",
-          "testcontainers/Wait",
           "testcontainers/StartedTestContainer"
         ]
       },
@@ -332,8 +320,6 @@
           "Promise",
           "crypto/randomBytes",
           "pg/Pool",
-          "testcontainers/GenericContainer",
-          "testcontainers/Wait",
           "testcontainers/StartedTestContainer"
         ]
       },
@@ -343,8 +329,6 @@
           "Promise",
           "crypto/randomBytes",
           "pg/Pool",
-          "testcontainers/GenericContainer",
-          "testcontainers/Wait",
           "testcontainers/StartedTestContainer"
         ]
       },
@@ -1013,8 +997,6 @@
           "CreateDatabaseOptions",
           "crypto/randomBytes",
           "pg/Pool",
-          "testcontainers/GenericContainer",
-          "testcontainers/Wait",
           "testcontainers/StartedTestContainer"
         ]
       },
@@ -1024,8 +1006,6 @@
           "LogLevel",
           "crypto/randomBytes",
           "pg/Pool",
-          "testcontainers/GenericContainer",
-          "testcontainers/Wait",
           "testcontainers/StartedTestContainer"
         ]
       },
@@ -1085,8 +1065,6 @@
           "CreateReusableDatabaseOptions",
           "crypto/randomBytes",
           "pg/Pool",
-          "testcontainers/GenericContainer",
-          "testcontainers/Wait",
           "testcontainers/StartedTestContainer"
         ]
       },
@@ -1096,8 +1074,6 @@
           "LogLevel",
           "crypto/randomBytes",
           "pg/Pool",
-          "testcontainers/GenericContainer",
-          "testcontainers/Wait",
           "testcontainers/StartedTestContainer"
         ]
       },
@@ -1163,8 +1139,6 @@
           "TheFactoryDb",
           "crypto/randomBytes",
           "pg/Pool",
-          "testcontainers/GenericContainer",
-          "testcontainers/Wait",
           "testcontainers/StartedTestContainer"
         ]
       },
@@ -1185,8 +1159,6 @@
           "DatabaseHandle",
           "crypto/randomBytes",
           "pg/Pool",
-          "testcontainers/GenericContainer",
-          "testcontainers/Wait",
           "testcontainers/StartedTestContainer"
         ]
       },
@@ -1196,8 +1168,6 @@
           "Promise",
           "crypto/randomBytes",
           "pg/Pool",
-          "testcontainers/GenericContainer",
-          "testcontainers/Wait",
           "testcontainers/StartedTestContainer"
         ]
       },
@@ -1207,8 +1177,6 @@
           "Promise",
           "crypto/randomBytes",
           "pg/Pool",
-          "testcontainers/GenericContainer",
-          "testcontainers/Wait",
           "testcontainers/StartedTestContainer"
         ]
       },

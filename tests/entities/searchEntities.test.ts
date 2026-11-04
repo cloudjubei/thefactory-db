@@ -83,4 +83,42 @@ describe('Entities.searchEntities', () => {
     await db.searchEntities({ query: 'q', candidateLimit: 0 })
     expect(mockDbClient.query.mock.calls.at(-1)[1][8]).toBe(1)
   })
+
+  it('runs the stored search function, with its nine binds, when no filter is given', async () => {
+    const db = await openDatabase({ connectionString: 'test' })
+    mockDbClient.query.mockResolvedValue({ rows: [] })
+
+    await db.searchEntities({ query: 'q', projectIds: ['p1'] })
+
+    const [text, binds] = mockDbClient.query.mock.calls.at(-1)
+    expect(text).toBe('FAKE_SQL')
+    expect(binds).toHaveLength(9)
+  })
+
+  it('compiles a content filter into the search it runs', async () => {
+    const db = await openDatabase({ connectionString: 'test' })
+    mockDbClient.query.mockResolvedValue({ rows: [{ id: '1' }] })
+
+    const res = await db.searchEntities({
+      query: 'q',
+      projectIds: ['p1'],
+      where: { field: 'kind', op: '=', value: 'mug' },
+    })
+
+    const [text, binds] = mockDbClient.query.mock.calls.at(-1)
+    expect(text).toContain('AND (content #>> $10::text[]) = $11')
+    expect(binds.slice(9)).toEqual([['kind'], 'mug'])
+    expect(JSON.parse(binds[3])).toEqual({ projectIds: ['p1'] })
+    expect(res).toEqual([{ id: '1' }])
+  })
+
+  it('refuses a malformed filter rather than searching without it', async () => {
+    const db = await openDatabase({ connectionString: 'test' })
+    const callsBefore = mockDbClient.query.mock.calls.length
+
+    await expect(db.searchEntities({ query: 'q', where: {} as any })).rejects.toThrow(
+      /neither a predicate nor and\/or\/not/,
+    )
+    expect(mockDbClient.query.mock.calls.length).toBe(callsBefore)
+  })
 })

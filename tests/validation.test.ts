@@ -104,9 +104,24 @@ describe('validation', () => {
         assertEntityInput({ projectId: 'p', type: 't', content: {}, externalKey: 42 as any }),
       ).toThrow()
     })
+
+    it('takes embedText only as a string', () => {
+      const input = { projectId: 'p', type: 't', content: {} }
+      expect(() => assertEntityInput({ ...input, embedText: 'text' })).not.toThrow()
+      expect(() => assertEntityInput({ ...input, embedText: null as any })).toThrow(
+        'EntityInput.embedText must be a string if provided',
+      )
+    })
   })
 
   describe('assertEntityPatch', () => {
+    it('takes embedText only as a string', () => {
+      expect(() => assertEntityPatch({ embedText: 'text' })).not.toThrow()
+      expect(() => assertEntityPatch({ embedText: 7 as any })).toThrow(
+        'EntityPatch.embedText must be a string if provided',
+      )
+    })
+
     it('accepts valid patches', () => {
       expect(() => assertEntityPatch({ type: 'x', content: null, metadata: null })).not.toThrow()
       expect(() => assertEntityPatch({ content: { a: 1 } })).not.toThrow()

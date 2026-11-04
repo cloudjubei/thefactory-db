@@ -23,7 +23,11 @@ import {
   assertSearchParams,
 } from '../validation.js'
 
-import { buildEntityCountQuery, buildEntityMatchQuery } from './entityQuery.js'
+import {
+  buildEntityCountQuery,
+  buildEntityMatchQuery,
+  buildEntitySearchQuery,
+} from './entityQuery.js'
 
 export function createEntityApi({
   db,
@@ -42,7 +46,9 @@ export function createEntityApi({
     const metadata = e.metadata != null ? stripNullChars(e.metadata) : null
     const stringContent = stringifyJsonValues(content)
     const shouldEmbed = e.shouldEmbed ?? true
-    const embedding = shouldEmbed ? await embeddingProvider.embed(stringContent) : null
+    const embedding = shouldEmbed
+      ? await embeddingProvider.embed(e.embedText ?? stringContent)
+      : null
     const embeddingLiteral = embedding ? toVectorLiteral(embedding) : null
 
     const out = await db.query(SQL.insertEntity, [
@@ -66,7 +72,9 @@ export function createEntityApi({
     const metadata = e.metadata != null ? stripNullChars(e.metadata) : null
     const stringContent = stringifyJsonValues(content)
     const shouldEmbed = e.shouldEmbed ?? true
-    const embedding = shouldEmbed ? await embeddingProvider.embed(stringContent) : null
+    const embedding = shouldEmbed
+      ? await embeddingProvider.embed(e.embedText ?? stringContent)
+      : null
     const embeddingLiteral = embedding ? toVectorLiteral(embedding) : null
 
     const out = await db.query(SQL.upsertEntity, [
@@ -120,7 +128,7 @@ export function createEntityApi({
 
       const effectiveShouldEmbed = shouldEmbed ?? exists.shouldEmbed
       if (effectiveShouldEmbed) {
-        const emb = await embeddingProvider.embed(newContentString)
+        const emb = await embeddingProvider.embed(patch.embedText ?? newContentString)
         embeddingLiteral = toVectorLiteral(emb)
       }
     } else {
@@ -128,7 +136,7 @@ export function createEntityApi({
       // If shouldEmbed changed to true, we need to embed the EXISTING content.
       if (shouldEmbed === true && exists.shouldEmbed === false) {
         // We need to re-embed existing content
-        const contentStr = stringifyJsonValues(exists.content)
+        const contentStr = patch.embedText ?? stringifyJsonValues(exists.content)
         const emb = await embeddingProvider.embed(contentStr)
         embeddingLiteral = toVectorLiteral(emb)
       }
@@ -174,7 +182,7 @@ export function createEntityApi({
     if (params.ids && params.ids.length > 0) filter.ids = params.ids
     if (params.projectIds && params.projectIds.length > 0) filter.projectIds = params.projectIds
 
-    const r = await db.query(SQL.searchEntitiesQuery, [
+    const binds = [
       query,
       qvec,
       limit,
@@ -184,7 +192,13 @@ export function createEntityApi({
       semWeight,
       50,
       resolveCandidateLimit(params.candidateLimit),
-    ])
+    ]
+    if (params.where) {
+      const built = buildEntitySearchQuery(binds, params.where)
+      const r = await db.query(built.text, built.params)
+      return r.rows
+    }
+    const r = await db.query(SQL.searchEntitiesQuery, binds)
     return r.rows
   }
 

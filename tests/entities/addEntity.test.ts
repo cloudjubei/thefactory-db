@@ -67,6 +67,16 @@ describe('Entities.addEntity', () => {
     expect(params[7]).toBe('AAPL')
   })
 
+  it('computes the vector from embedText when given', async () => {
+    const db = await openDatabase({ connectionString: 'test' })
+    mockDbClient.query.mockResolvedValue({ rows: [{ id: '1' }] })
+
+    await db.addEntity({ projectId: 'p1', type: 't', content: { v: 'stored' }, embedText: 'read' })
+
+    expect(mockEmbeddingProvider.embed).toHaveBeenCalledWith('read')
+    expect(mockDbClient.query.mock.calls.at(-1)![1][4]).toBe(JSON.stringify({ v: 'stored' }))
+  })
+
   it('strips U+0000 from content + metadata before the DB write (Postgres rejects null bytes)', async () => {
     const NUL = String.fromCharCode(0)
     const db = await openDatabase({ connectionString: 'test' })

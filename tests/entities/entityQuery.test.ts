@@ -1,6 +1,10 @@
 import { describe, it, expect } from 'vitest'
 
-import { buildEntityMatchQuery, buildEntityCountQuery } from '../../src/client/entityQuery'
+import {
+  buildEntityMatchQuery,
+  buildEntityCountQuery,
+  buildEntitySearchQuery,
+} from '../../src/client/entityQuery'
 
 describe('entityQuery — buildEntityMatchQuery', () => {
   it('projects every Entity field and orders stably by default', () => {
@@ -275,5 +279,107 @@ describe('entityQuery — buildEntityCountQuery', () => {
     expect(q.text).toContain('(content #>> $2::text[])::numeric > $3::numeric')
     expect(q.text).not.toMatch(/LIMIT|OFFSET|ORDER BY/)
     expect(q.params).toEqual([['p1'], ['objective'], 0])
+  })
+})
+
+describe('entityQuery — hasPrefix predicate', () => {
+  const prefixQuery = (value: unknown) =>
+    buildEntityCountQuery(undefined, {
+      where: { field: 'meta.categoryPaths', op: 'hasPrefix', value } as any,
+    })
+
+  it('binds the path, the item comparison and the prefix', () => {
+    const q = prefixQuery(['Kitchen', 'Drinkware'])
+    expect(q.text).toContain(
+      'jsonb_path_exists(content #> $1::text[], $2::jsonpath, $3::jsonb, true)',
+    )
+    expect(q.params).toEqual([
+      ['meta', 'categoryPaths'],
+      'strict $[*] ? (@[0] == $prefix[0] && @[1] == $prefix[1])',
+      JSON.stringify({ prefix: ['Kitchen', 'Drinkware'] }),
+    ])
+  })
+
+  it('compares one item for a one-item prefix', () => {
+    expect(prefixQuery(['Kitchen']).params[1]).toBe('strict $[*] ? (@[0] == $prefix[0])')
+  })
+
+  it('keeps a hostile prefix item out of both the SQL and the jsonpath', () => {
+    const hostile = `x") || true; DROP TABLE entities; --`
+    const q = prefixQuery([hostile])
+    expect(q.text).not.toContain('DROP TABLE')
+    expect(q.params[1]).toBe('strict $[*] ? (@[0] == $prefix[0])')
+    expect(q.params[2]).toBe(JSON.stringify({ prefix: [hostile] }))
+  })
+
+  it.each([
+    ['a string', 'Kitchen'],
+    ['a missing value', undefined],
+    ['an empty array', []],
+    ['a non-string item', ['Kitchen', 1]],
+  ])('rejects %s', (_name, value) => {
+    expect(() => prefixQuery(value)).toThrow(/hasPrefix/)
+  })
+})
+
+describe('entityQuery — buildEntitySearchQuery', () => {
+  const binds = ['q', '[0.1]', 20, '{}', 0.25, 0.25, 0.5, 50, 100]
+  const where = { field: 'kind', op: '=', value: 'mug' } as const
+
+  it('keeps the nine search binds first and numbers the filter after them', () => {
+    const q = buildEntitySearchQuery(binds, where)
+    expect(q.params).toEqual([...binds, ['kind'], 'mug'])
+    expect(q.text).toContain('(content #>> $10::text[]) = $11')
+  })
+
+  it('applies the filter to the rows every lane reads, not to the finished ranking', () => {
+    const q = buildEntitySearchQuery(binds, where)
+    const base = q.text.slice(q.text.indexOf('base_entities AS'), q.text.indexOf('sanitized_query'))
+    expect(base).toContain('AND (content #>> $10::text[]) = $11')
+    expect(q.text.match(/\$10::text\[\]/g)).toHaveLength(1)
+  })
+
+  it('reads the search inputs from binds rather than from function parameters', () => {
+    const { text } = buildEntitySearchQuery(binds, where)
+    expect(text).not.toMatch(
+      /\b(query_text|query_embedding|match_count|literal_weight|full_text_weight|semantic_weight|rrf_k|candidate_limit)\b/,
+    )
+    expect(text).not.toMatch(/\bfilter\b/)
+    expect(text).not.toContain('hybrid_search_entities')
+  })
+
+  it('clamps the candidate limit in SQL as the function does', () => {
+    const { text } = buildEntitySearchQuery(binds, where)
+    expect(text).toContain('LIMIT LEAST(GREATEST(COALESCE($9::int, 100), 1), 1000)')
+  })
+
+  it('returns scores as floats, as the function does, so none reaches the caller as a string', () => {
+    const { text } = buildEntitySearchQuery(binds, where)
+    expect(text).toContain('literal_score::float as "textScore"')
+    expect(text).toContain('keyword_score::float as "keywordScore"')
+    expect(text).toContain('cosine_similarity::float as "vecScore"')
+    expect(text).toContain('similarity::float as "totalScore"')
+  })
+
+  it('compiles and/or/not compositions', () => {
+    const q = buildEntitySearchQuery(binds, {
+      or: [where, { not: { field: 'price', op: '>', value: 5 } }],
+    })
+    expect(q.text).toContain(
+      "AND ((content #>> $10::text[]) = $11 OR (NOT (jsonb_typeof(content #> $12::text[]) = 'number' AND (content #>> $12::text[])::numeric > $13::numeric)))",
+    )
+  })
+
+  it('binds a hostile value instead of writing it into the SQL', () => {
+    const hostile = `'; DROP TABLE entities; --`
+    const q = buildEntitySearchQuery(binds, { field: 'kind', op: '=', value: hostile })
+    expect(q.text).not.toContain('DROP TABLE')
+    expect(q.params.at(-1)).toBe(hostile)
+  })
+
+  it('rejects an unsafe field path', () => {
+    expect(() =>
+      buildEntitySearchQuery(binds, { field: `a'); DROP TABLE entities; --`, op: 'exists' }),
+    ).toThrow(/unsafe field segment/)
   })
 })

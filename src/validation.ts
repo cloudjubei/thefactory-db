@@ -100,6 +100,8 @@ export function assertEntityInput(input: unknown): void {
     typeof input.externalKey !== 'string'
   )
     throw new TypeError('EntityInput.externalKey must be a string or null if provided')
+  if (input.embedText !== undefined && typeof input.embedText !== 'string')
+    throw new TypeError('EntityInput.embedText must be a string if provided')
   if (input.metadata !== undefined && !isPlainObject(input.metadata))
     throw new TypeError('EntityInput.metadata must be an object if provided')
 }
@@ -114,6 +116,8 @@ export function assertEntityPatch(patch: unknown): void {
     const ok = c === null || isRecord(c) || Array.isArray(c)
     if (!ok) throw new TypeError('EntityPatch.content must be object/array/null if provided')
   }
+  if (patch.embedText !== undefined && typeof patch.embedText !== 'string')
+    throw new TypeError('EntityPatch.embedText must be a string if provided')
   if (patch.metadata !== undefined && !isPlainObject(patch.metadata) && patch.metadata !== null)
     throw new TypeError('EntityPatch.metadata must be an object or null if provided')
 }

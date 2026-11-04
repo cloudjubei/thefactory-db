@@ -1,11 +1,11 @@
-import { entitySelectColumns } from '../sql.js'
+import { entitySelectColumns, filteredEntitySearchQuery } from '../sql.js'
 import type { EntityFieldPredicate, EntityFilter, EntitySort, MatchParams } from '../types.js'
 
 /** A compiled SQL statement: parameterised text plus its positional bind values. */
 export type BuiltQuery = { text: string; params: unknown[] }
 
 const NUMERIC_OPS = new Set(['<', '<=', '>=', '>'])
-const KNOWN_OPS = new Set(['<', '<=', '=', '!=', '>=', '>', 'contains', 'exists'])
+const KNOWN_OPS = new Set(['<', '<=', '=', '!=', '>=', '>', 'contains', 'exists', 'hasPrefix'])
 // A content dot-path is split on '.'; each segment must be a plain identifier so the path can never
 // inject SQL (it is also sent as a bound param, this is belt-and-braces + a clear error).
 const FIELD_SEGMENT = /^[A-Za-z0-9_]+$/
@@ -32,9 +32,21 @@ class Params {
   }
 }
 
+// Strict mode, so an item that is not an array, or is shorter than the prefix, simply does not match.
+// The jsonpath text holds only indexes: the prefix items travel as a bound jsonb variable.
+function compileHasPrefix(path: string, prefix: unknown, params: Params): string {
+  if (!Array.isArray(prefix) || !prefix.length || !prefix.every((i) => typeof i === 'string'))
+    throw new Error(`entity filter: operator "hasPrefix" needs a non-empty array of strings`)
+  const items = prefix.map((_, i) => `@[${i}] == $prefix[${i}]`).join(' && ')
+  const jsonPath = params.add(`strict $[*] ? (${items})`)
+  const vars = params.add(JSON.stringify({ prefix }))
+  return `jsonb_path_exists(content #> ${path}::text[], ${jsonPath}::jsonpath, ${vars}::jsonb, true)`
+}
+
 function compilePredicate(pred: EntityFieldPredicate, params: Params): string {
   if (!KNOWN_OPS.has(pred.op)) throw new Error(`entity filter: unknown operator "${pred.op}"`)
   const path = params.add(fieldPath(pred.field))
+  if (pred.op === 'hasPrefix') return compileHasPrefix(path, pred.value, params)
   if (pred.op === 'exists') return `(content #> ${path}::text[]) IS NOT NULL`
   if (pred.op === 'contains') {
     const v = params.add(String(pred.value ?? ''))
@@ -159,4 +171,15 @@ export function buildEntityCountQuery(criteria: unknown, options?: MatchParams):
   const conds = buildConditions(criteria, options, params)
   const where = conds.length ? `\nWHERE ${conds.join('\n  AND ')}` : ''
   return { text: `SELECT count(*)::int AS count FROM entities${where};`, params: params.values }
+}
+
+/**
+ * Compile the hybrid entity search with a content filter: `binds` are the nine search inputs, in the
+ * order `SQL.searchEntitiesQuery` takes them, and the filter's paths and values are bound after them.
+ */
+export function buildEntitySearchQuery(binds: unknown[], where: EntityFilter): BuiltQuery {
+  const params = new Params()
+  binds.forEach((bind) => params.add(bind))
+  const condition = compileFilter(where, params)
+  return { text: filteredEntitySearchQuery(condition), params: params.values }
 }

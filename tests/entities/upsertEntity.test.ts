@@ -42,6 +42,44 @@ describe('Entities.upsertEntity', () => {
     expect(params[7]).toBeNull() // externalKey
   })
 
+  it('computes the vector from embedText and leaves content_string to the content', async () => {
+    const db = await openDatabase({ connectionString: 'test' })
+    mockDbClient.query.mockResolvedValue({ rows: [{ id: '1' }] })
+
+    const content = { gallery: ['https://a.example/1.png'], summary: 'What it is' }
+
+    await db.upsertEntity({ projectId: 'p1', type: 't', content, embedText: 'What it is' })
+
+    expect(mockEmbeddingProvider.embed).toHaveBeenCalledTimes(1)
+    expect(mockEmbeddingProvider.embed).toHaveBeenCalledWith('What it is')
+    const params = mockDbClient.query.mock.calls.at(-1)![1]
+    expect(params[4]).toBe(JSON.stringify(content))
+    expect(params).toHaveLength(8)
+  })
+
+  it('does not embed embedText when shouldEmbed is false', async () => {
+    const db = await openDatabase({ connectionString: 'test' })
+    mockDbClient.query.mockResolvedValue({ rows: [{ id: '1' }] })
+
+    await db.upsertEntity({
+      projectId: 'p1',
+      type: 't',
+      content: { v: 1 },
+      embedText: 'unused',
+      shouldEmbed: false,
+    })
+
+    expect(mockEmbeddingProvider.embed).not.toHaveBeenCalled()
+  })
+
+  it('refuses an embedText that is not a string', async () => {
+    const db = await openDatabase({ connectionString: 'test' })
+
+    await expect(
+      db.upsertEntity({ projectId: 'p1', type: 't', content: {}, embedText: 7 } as any),
+    ).rejects.toThrow('EntityInput.embedText must be a string if provided')
+  })
+
   it('strips U+0000 from content + metadata before the DB write (Postgres rejects null bytes)', async () => {
     const NUL = String.fromCharCode(0)
     const db = await openDatabase({ connectionString: 'test' })

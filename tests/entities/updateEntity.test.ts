@@ -52,6 +52,62 @@ describe('Entities.updateEntity', () => {
     expect(JSON.stringify([params[2], params[4], params[6]])).not.toContain('\\u0000')
   })
 
+  it('computes the vector from embedText when content is patched, content_string from the content', async () => {
+    const db = await openDatabase({ connectionString: 'test' })
+    const existing = { id: '123', content: { a: 1 }, shouldEmbed: true }
+    mockDbClient.query
+      .mockResolvedValueOnce({ rows: [existing] })
+      .mockResolvedValueOnce({ rows: [existing] })
+
+    await db.updateEntity('123', { content: { a: 'stored' }, embedText: 'read' })
+
+    expect(mockEmbeddingProvider.embed).toHaveBeenCalledTimes(1)
+    expect(mockEmbeddingProvider.embed).toHaveBeenCalledWith('read')
+    expect(mockDbClient.query).toHaveBeenLastCalledWith('FAKE_SQL', [
+      '123',
+      null,
+      { a: 'stored' },
+      null,
+      JSON.stringify({ a: 'stored' }),
+      '[0.1,0.2,0.3]',
+      null,
+    ])
+  })
+
+  it('computes the vector from embedText when shouldEmbed flips false→true with no content change', async () => {
+    const db = await openDatabase({ connectionString: 'test' })
+    const existing = { id: '123', content: { a: 'stored' }, shouldEmbed: false }
+    mockDbClient.query
+      .mockResolvedValueOnce({ rows: [existing] })
+      .mockResolvedValueOnce({ rows: [existing] })
+
+    await db.updateEntity('123', { shouldEmbed: true, embedText: 'read' })
+
+    expect(mockEmbeddingProvider.embed).toHaveBeenCalledWith('read')
+    expect(mockDbClient.query.mock.calls.at(-1)![1][4]).toBeNull()
+  })
+
+  it('does not embed embedText on a patch that computes no vector', async () => {
+    const db = await openDatabase({ connectionString: 'test' })
+    const existing = { id: '123', content: { a: 1 }, shouldEmbed: true }
+    mockDbClient.query
+      .mockResolvedValueOnce({ rows: [existing] })
+      .mockResolvedValueOnce({ rows: [existing] })
+
+    await db.updateEntity('123', { metadata: { m: 1 }, embedText: 'read' })
+
+    expect(mockEmbeddingProvider.embed).not.toHaveBeenCalled()
+    expect(mockDbClient.query.mock.calls.at(-1)![1][5]).toBeNull()
+  })
+
+  it('refuses an embedText that is not a string', async () => {
+    const db = await openDatabase({ connectionString: 'test' })
+
+    await expect(db.updateEntity('123', { embedText: null } as any)).rejects.toThrow(
+      'EntityPatch.embedText must be a string if provided',
+    )
+  })
+
   it('should return undefined if entity does not exist', async () => {
     const db = await openDatabase({ connectionString: 'test' })
     mockDbClient.query.mockResolvedValue({ rows: [] })

@@ -132,6 +132,13 @@ export type EntityInput = {
   type: string
   content: Record<string, unknown> | unknown[]
   shouldEmbed?: boolean
+  /**
+   * What the vector is computed from, when it should not be the whole of `content`: the embedding model reads only
+   * the start of its input. `content_string`, and so literal and full-text search, still come from `content`. Read
+   * whenever a write computes a vector; absent, that write embeds `content_string`, so a later content write that
+   * leaves it out replaces the vector with one of the whole content.
+   */
+  embedText?: string
   externalKey?: string | null
   metadata?: Record<string, unknown>
 }
@@ -156,7 +163,16 @@ export type EntityWithScore = Entity & {
 }
 
 /** A comparison operator usable in an {@link EntityFieldPredicate}. */
-export type EntityFilterOp = '<' | '<=' | '=' | '!=' | '>=' | '>' | 'contains' | 'exists'
+export type EntityFilterOp =
+  | '<'
+  | '<='
+  | '='
+  | '!='
+  | '>='
+  | '>'
+  | 'contains'
+  | 'exists'
+  | 'hasPrefix'
 
 /**
  * A predicate over a single field inside an entity's JSON `content`.
@@ -165,12 +181,18 @@ export type EntityFilterOp = '<' | '<=' | '=' | '!=' | '>=' | '>' | 'contains' |
  * as bound parameters, never interpolated. Numeric operators (`<`,`<=`,`>=`,`>`) — and `=`/`!=`
  * when `value` is a number — only match rows where the field is a JSON number; a missing or
  * non-numeric field never matches. `exists` takes no `value`.
+ *
+ * `hasPrefix` matches when `field` is an array holding an array that starts with the items of
+ * `value`, in order and exactly (e.g. `categoryPaths` of `[["Kitchen", "Drinkware", "Mugs"]]` has the
+ * prefix `["Kitchen", "Drinkware"]`). Any other field shape never matches.
  */
-export type EntityFieldPredicate = {
-  field: string
-  op: EntityFilterOp
-  value?: string | number | boolean
-}
+export type EntityFieldPredicate =
+  | {
+      field: string
+      op: Exclude<EntityFilterOp, 'hasPrefix'>
+      value?: string | number | boolean
+    }
+  | { field: string; op: 'hasPrefix'; value: string[] }
 
 /**
  * A composable boolean filter over entity content fields: a leaf {@link EntityFieldPredicate} or an
@@ -204,7 +226,11 @@ export type MatchParams = {
   ids?: string[]
   /** An array of project IDs to filter by. */
   projectIds?: string[]
-  /** A composable predicate over entity content fields (numeric/text comparisons, and/or/not). */
+  /**
+   * A composable predicate over entity content fields (numeric/text comparisons, and/or/not). Honoured
+   * by the entity match, count and hybrid search calls, where it restricts the rows all three search
+   * lanes read.
+   */
   where?: EntityFilter
   /** Ordering terms over content fields; a stable `updated_at`/`id` tiebreak is always appended. */
   orderBy?: EntitySort[]

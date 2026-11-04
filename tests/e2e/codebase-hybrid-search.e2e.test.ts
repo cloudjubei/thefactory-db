@@ -122,9 +122,9 @@ function collectProjectFiles(root: string): string[] {
       'docs/FILE_ORGANISATION.md',
       'src/migrations/001-init.ts',
       'src/types.ts',
+      'src/client/entityQuery.ts',
       'scripts/example.ts',
       'src/migrations/003-entities-external-key.ts',
-      'src/client/entities.ts',
     ])
   })
 
@@ -140,8 +140,8 @@ function collectProjectFiles(root: string): string[] {
       'src/migrations/001-init.ts',
       'src/types.ts',
       'src/client/entities.ts',
+      'src/client/entityQuery.ts',
       'scripts/example.ts',
-      'src/migrations/003-entities-external-key.ts',
     ])
   })
 
@@ -157,8 +157,8 @@ function collectProjectFiles(root: string): string[] {
       'scripts/example.ts',
       'docker-compose.yml',
       'docker-compose.e2e.yml',
+      'src/sql.ts',
       'src/migrations/001-init.ts',
-      'docs/TESTING.md',
     ])
   })
   it('w=0 (semantic-only): "pgvector" should find files related to vector databases', async () => {
@@ -167,14 +167,14 @@ function collectProjectFiles(root: string): string[] {
     expect(srcs).toEqual([
       'README.md',
       'docker-compose.yml',
-      'src/runtime.ts',
       'docs/FILE_ORGANISATION.md',
+      'src/runtime.ts',
       'docker-compose.e2e.yml',
       'docs/CODE_STANDARD.md',
+      'src/sql.ts',
       'docs/TESTING_E2E.md',
       'src/migrations/001-init.ts',
       'docs/TESTING.md',
-      'src/sql.ts',
     ])
   })
 })

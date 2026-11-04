@@ -23,13 +23,15 @@
       - `addEntity`, `upsertEntity`, `getEntityById`, `getEntityByExternalKey`, `updateEntity`, `deleteEntity`
       - `searchEntities`, `matchEntities`, `countEntities`, `clearEntities`
       - `upsertEntity` inserts, or — when `externalKey` is set — updates in place the row uniquely identified by `(projectId, type, externalKey)`. Keyless input always inserts (NULL keys are distinct).
+      - `embedText` on an entity input or patch is what the write computes the vector from, in place of `content_string`, for a caller whose content opens with values the model should not read. `content_string`, literal and full-text search stay on `content`. Nothing stores it: each write computes a vector from what that write gives, so a content write leaving `embedText` out embeds `content_string` again.
       - `getEntityByExternalKey(projectId, type, externalKey)` — indexed lookup of the single keyed row via the `(project_id, type, external_key)` unique index; returns `undefined` when absent.
       - `matchEntities(criteria, options?)` — beyond the `ids`/`types`/`projectIds`/`limit` filters and the optional `criteria` jsonb-containment, `options` (a `MatchParams`) also accepts a composable content-field filter, content-field ordering, offset pagination, and a content-field `omit`:
-        - `where`: an `EntityFilter` — a leaf `{ field, op, value? }` predicate (dot-path `field` into `content`; `op` ∈ `< <= = != >= > contains exists`) or an `and`/`or`/`not` composition of them. Numeric operators (and `=`/`!=` with a numeric `value`) match only rows whose field is a JSON number; a missing/non-numeric field never matches. Both the JSON path and the value are bound parameters — never interpolated.
+        - `where`: an `EntityFilter` — a leaf `{ field, op, value? }` predicate (dot-path `field` into `content`; `op` ∈ `< <= = != >= > contains exists hasPrefix`) or an `and`/`or`/`not` composition of them. Numeric operators (and `=`/`!=` with a numeric `value`) match only rows whose field is a JSON number; a missing/non-numeric field never matches. `hasPrefix` takes a non-empty string array and matches a field that is an array holding an array starting with those items, in order and exactly (a category path prefix over `categoryPaths: string[][]`). Both the JSON path and the value are bound parameters — never interpolated.
         - `orderBy`: an `EntitySort[]` — order by content-field dot-paths (`numeric` to cast to numeric, non-numbers sort last); a stable `updated_at`/`id` tiebreak is always appended so pagination never drops or repeats a row.
         - `offset` (+ `limit`): stable, sorted pagination.
         - `omit`: content dot-paths to DROP from each returned row, compiled into the SELECT as a jsonb `#-` chain (guarded so only object nodes are descended, matching the JS `omitPaths`) — so a list view sheds heavy per-row subtrees (`series`, `artifacts.runChart`, …) IN SQL, never reading them off the socket. Each path is a bound `text[]` param. `omit` also forces the advanced (dynamic-SQL) path.
         - The plain identity-tuple path keeps the static query (and its null-criteria index optimisation); the advanced path compiles parameterised SQL via `src/client/entityQuery.ts`.
+      - `searchEntities(params)` — hybrid search over the literal, full-text and semantic lanes. `params.where` takes the same `EntityFilter`. With no `where` it calls the stored `hybrid_search_entities` function; with one, `buildEntitySearchQuery` runs the same statement inline (`filteredEntitySearchQuery` in `src/sql.ts`, one template for both) with the compiled predicate added to `base_entities`, the rows every lane reads, so each lane fills its candidate ceiling from filtered rows. The stored function is unchanged, so this needs no migration, and it does not read `where` from a `raw()` call.
       - `countEntities(criteria, options?)` — total rows matching the same `where`/`types`/`projectIds`/`criteria` filter as `matchEntities`, ignoring `limit`/`offset`. Pairs with `matchEntities` to report a total for pagination.
     - `raw(): DB` — Gives low-level access for advanced SQL.
   - `src/connection.ts`: Connection factory and schema init. Applies embedded SQL statements (schema + hybrid functions) defined in `src/utils.ts`.
@@ -98,7 +100,7 @@ Three tables are maintained:
   - `content` (jsonb not null)
   - `should_embed` (boolean not null, default true) — when false, the row is stored without an embedding (skips the vector index; used for high-volume data with no semantic value)
   - `external_key` (text, nullable) — optional dedup key. Unique within `(project_id, type, external_key)`; NULL keys are distinct, so keyless rows duplicate freely while keyed rows upsert in place (see `upsertEntity`)
-  - `content_string` (text not null) — tokenized/flattened values used for FTS and embeddings
+  - `content_string` (text not null) — tokenized/flattened values used for FTS, and for the embedding unless the write gives `embedText`
   - `fts` (tsvector, generated from `content_string`)
   - `embedding` (vector(384))
   - `created_at`, `updated_at` (timestamptz, `updated_at` maintained via trigger)

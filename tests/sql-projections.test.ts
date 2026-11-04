@@ -1,6 +1,12 @@
 import { describe, it, expect } from 'vitest'
 
-import { DOCUMENT_CONTENT_HASH_FUNCTION, resolveCandidateLimit, SQL } from '../src/sql'
+import {
+  DOCUMENT_CONTENT_HASH_FUNCTION,
+  filteredEntitySearchQuery,
+  HYBRID_SEARCH_ENTITIES_FUNCTION,
+  resolveCandidateLimit,
+  SQL,
+} from '../src/sql'
 
 /**
  * Pure-string assertions on the SQL constants. These don't need a DB —
@@ -158,6 +164,43 @@ describe('SQL.schema — entities composite index for project_id + updated_at DE
     expect(SQL.hybridSearch).toMatch(
       /DROP FUNCTION IF EXISTS hybrid_search_documents\(text, vector, integer, jsonb, float, float, float, float, integer\)/,
     )
+  })
+})
+
+describe('filteredEntitySearchQuery', () => {
+  const statementOf = (sql: string) => sql.slice(sql.indexOf('WITH base_entities'))
+  const statement = HYBRID_SEARCH_ENTITIES_FUNCTION.slice(
+    HYBRID_SEARCH_ENTITIES_FUNCTION.indexOf('WITH base_entities'),
+    HYBRID_SEARCH_ENTITIES_FUNCTION.lastIndexOf(';\n$$;'),
+  )
+  const bound = (text: string) =>
+    text
+      .replaceAll('query_text', '$1::text')
+      .replaceAll('query_embedding', '$2::vector')
+      .replaceAll('match_count', '$3::int')
+      .replaceAll(/\bfilter\b/g, '$4::jsonb')
+      .replaceAll('literal_weight', '$5::float')
+      .replaceAll('full_text_weight', '$6::float')
+      .replaceAll('semantic_weight', '$7::float')
+      .replaceAll('rrf_k', '$8::int')
+      .replaceAll('candidate_limit', '$9::int')
+
+  it('is the stored function statement plus the condition, and nothing else', () => {
+    const condition = 'SOME_CONDITION'
+    const expected = bound(statement).replace(
+      "ARRAY(SELECT jsonb_array_elements_text($4::jsonb->'projectIds'))\n    )\n  )",
+      `$&\n  AND ${condition}`,
+    )
+    expect(statementOf(filteredEntitySearchQuery(condition))).toBe(`${expected}\n) AS hits;\n`)
+  })
+
+  it('leaves the stored function without any added condition', () => {
+    expect(statement).toMatch(/'projectIds'\)\)\n {4}\)\n {2}\)\n\),\n-- This CTE sanitizes/)
+  })
+
+  it('projects the same columns as the stored search', () => {
+    const columns = (sql: string) => sql.slice(0, sql.search(/\nFROM\b/)).replaceAll('::float', '')
+    expect(columns(filteredEntitySearchQuery('TRUE'))).toBe(columns(SQL.searchEntitiesQuery))
   })
 })
 

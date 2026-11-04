@@ -804,7 +804,11 @@ export function resolveCandidateLimit(value: number | undefined): number {
 }
 
 /** Clamp applied INSIDE the SQL, so a direct `raw()` caller is bounded exactly like the typed API. */
-const CANDIDATE_LIMIT_SQL = `LEAST(GREATEST(COALESCE(candidate_limit, ${HYBRID_CANDIDATE_LIMIT_DEFAULT}), 1), ${HYBRID_CANDIDATE_LIMIT_MAX})`
+function candidateLimitSql(input: string): string {
+  return `LEAST(GREATEST(COALESCE(${input}, ${HYBRID_CANDIDATE_LIMIT_DEFAULT}), 1), ${HYBRID_CANDIDATE_LIMIT_MAX})`
+}
+
+const CANDIDATE_LIMIT_SQL = candidateLimitSql('candidate_limit')
 
 export const HYBRID_SEARCH_DOCUMENTS_FUNCTION = `
 -- Documents
@@ -999,60 +1003,47 @@ $$;
 -- Entities content
 `
 
-export const HYBRID_SEARCH_ENTITIES_FUNCTION = `
-DROP FUNCTION IF EXISTS hybrid_search_entities(text, vector, integer, jsonb, float, float, float, integer);
+/** The SQL expressions the entity search reads its inputs through. */
+type EntitySearchInputs = {
+  queryText: string
+  queryEmbedding: string
+  matchCount: string
+  filter: string
+  literalWeight: string
+  fullTextWeight: string
+  semanticWeight: string
+  rrfK: string
+  candidateLimit: string
+}
 
-CREATE OR REPLACE FUNCTION hybrid_search_entities(
-  query_text        text,
-  query_embedding   vector,
-  match_count       integer,
-  filter            jsonb DEFAULT '{}'::jsonb,
-  literal_weight    float  DEFAULT 0.3,
-  full_text_weight  float  DEFAULT 0.3,
-  semantic_weight   float  DEFAULT 0.4,
-  rrf_k             integer DEFAULT 50,
-  candidate_limit   integer DEFAULT 100
-)
-RETURNS TABLE (
-  id uuid,
-  project_id text,
-  type text,
-  content jsonb,
-  should_embed boolean,
-  external_key text,
-  created_at timestamptz,
-  updated_at timestamptz,
-  metadata jsonb,
-  rrf_score double precision,
-  similarity float,
-  cosine_similarity float,
-  keyword_score float,
-  literal_score float
-)
-LANGUAGE sql AS
-$$
-WITH base_entities AS (
+/**
+ * The entity search as one statement, so the stored function and the filtered query stay the same
+ * search. `baseCondition` restricts the rows all three lanes read, so each lane fills its candidate
+ * ceiling from rows the caller can actually get back.
+ */
+function entitySearchStatement(inputs: EntitySearchInputs, baseCondition: string = ''): string {
+  return `WITH base_entities AS (
   SELECT *
   FROM entities
   WHERE (
-    (NOT filter ? 'ids') OR id = ANY (
-      ARRAY(SELECT jsonb_array_elements_text(filter->'ids')::uuid)
+    (NOT ${inputs.filter} ? 'ids') OR id = ANY (
+      ARRAY(SELECT jsonb_array_elements_text(${inputs.filter}->'ids')::uuid)
     )
   )
   AND (
-    (NOT filter ? 'types') OR type = ANY (
-      ARRAY(SELECT jsonb_array_elements_text(filter->'types'))
+    (NOT ${inputs.filter} ? 'types') OR type = ANY (
+      ARRAY(SELECT jsonb_array_elements_text(${inputs.filter}->'types'))
     )
   )
   AND (
-    (NOT filter ? 'projectIds') OR project_id = ANY (
-      ARRAY(SELECT jsonb_array_elements_text(filter->'projectIds'))
+    (NOT ${inputs.filter} ? 'projectIds') OR project_id = ANY (
+      ARRAY(SELECT jsonb_array_elements_text(${inputs.filter}->'projectIds'))
     )
-  )
+  )${baseCondition}
 ),
 -- This CTE sanitizes the query for the full-text search
 sanitized_query AS (
-  SELECT regexp_replace(trim(coalesce(query_text, '')), '[^[:alnum:] ]+', '', 'g') AS cleaned_text
+  SELECT regexp_replace(trim(coalesce(${inputs.queryText}, '')), '[^[:alnum:] ]+', '', 'g') AS cleaned_text
 ),
 -- This CTE creates the OR-based tsquery from the sanitized text
 or_ts_query AS (
@@ -1085,7 +1076,7 @@ literal_search AS (
 
   FROM base_entities e
   CROSS JOIN (
-    SELECT unnest(string_to_array(trim(coalesce(query_text, '')), ' ')) AS lexeme
+    SELECT unnest(string_to_array(trim(coalesce(${inputs.queryText}, '')), ' ')) AS lexeme
   ) AS t
   WHERE LENGTH(t.lexeme) > 0
   GROUP BY e.id
@@ -1096,22 +1087,22 @@ full_text as (
       ORDER BY ts.token_score DESC, ts.type ASC, ts.updated_at DESC
     ) as rank_ix
   FROM token_scores ts
-  limit ${CANDIDATE_LIMIT_SQL}
+  limit ${candidateLimitSql(inputs.candidateLimit)}
 ),
 semantic AS (
   SELECT id,
          row_number() OVER (
-           ORDER BY embedding <#> query_embedding
+           ORDER BY embedding <#> ${inputs.queryEmbedding}
          ) AS rank_ix
   FROM base_entities
   WHERE embedding IS NOT NULL
-  LIMIT ${CANDIDATE_LIMIT_SQL}
+  LIMIT ${candidateLimitSql(inputs.candidateLimit)}
 ),
 scored AS (
   SELECT COALESCE(ft.id, s.id, ls.id) AS id,
-         COALESCE(1.0 / (rrf_k + ft.rank_ix), 0.0) * full_text_weight +
-         COALESCE(1.0 / (rrf_k + s.rank_ix), 0.0) * semantic_weight +
-         COALESCE(1.0 / (rrf_k + ls.rank_ix), 0.0) * literal_weight AS rrf_score
+         COALESCE(1.0 / (${inputs.rrfK} + ft.rank_ix), 0.0) * ${inputs.fullTextWeight} +
+         COALESCE(1.0 / (${inputs.rrfK} + s.rank_ix), 0.0) * ${inputs.semanticWeight} +
+         COALESCE(1.0 / (${inputs.rrfK} + ls.rank_ix), 0.0) * ${inputs.literalWeight} AS rrf_score
   FROM full_text ft
   FULL JOIN semantic s ON ft.id = s.id
   FULL JOIN literal_search ls ON ls.id = COALESCE(ft.id, s.id)
@@ -1126,11 +1117,11 @@ SELECT e.id,
        e.updated_at,
        e.metadata,
        scored.rrf_score,
-       scored.rrf_score / ((full_text_weight + semantic_weight + literal_weight) / (rrf_k + 1)::float) AS similarity,
+       scored.rrf_score / ((${inputs.fullTextWeight} + ${inputs.semanticWeight} + ${inputs.literalWeight}) / (${inputs.rrfK} + 1)::float) AS similarity,
        -- Entities may not be embedded (embedding can be NULL). Guard vector ops to avoid
        -- 'operator does not exist: vector <=> null' / undefined behavior.
-       CASE WHEN e.embedding IS NULL OR query_embedding IS NULL THEN 0
-            ELSE (1 - (e.embedding <=> query_embedding) / 2)
+       CASE WHEN e.embedding IS NULL OR ${inputs.queryEmbedding} IS NULL THEN 0
+            ELSE (1 - (e.embedding <=> ${inputs.queryEmbedding}) / 2)
        END AS cosine_similarity,
        COALESCE(ts.token_score, 0.0) AS keyword_score,
        COALESCE(ls.literal_count, 0) AS literal_score
@@ -1139,7 +1130,52 @@ JOIN base_entities e ON e.id = scored.id
 LEFT JOIN token_scores ts ON ts.id = e.id
 LEFT JOIN literal_search ls ON ls.id = e.id
 ORDER BY similarity DESC, cosine_similarity DESC, keyword_score DESC, literal_score DESC, e.type ASC, e.updated_at DESC
-LIMIT match_count;
+LIMIT ${inputs.matchCount}`
+}
+
+export const HYBRID_SEARCH_ENTITIES_FUNCTION = `
+DROP FUNCTION IF EXISTS hybrid_search_entities(text, vector, integer, jsonb, float, float, float, integer);
+
+CREATE OR REPLACE FUNCTION hybrid_search_entities(
+  query_text        text,
+  query_embedding   vector,
+  match_count       integer,
+  filter            jsonb DEFAULT '{}'::jsonb,
+  literal_weight    float  DEFAULT 0.3,
+  full_text_weight  float  DEFAULT 0.3,
+  semantic_weight   float  DEFAULT 0.4,
+  rrf_k             integer DEFAULT 50,
+  candidate_limit   integer DEFAULT 100
+)
+RETURNS TABLE (
+  id uuid,
+  project_id text,
+  type text,
+  content jsonb,
+  should_embed boolean,
+  external_key text,
+  created_at timestamptz,
+  updated_at timestamptz,
+  metadata jsonb,
+  rrf_score double precision,
+  similarity float,
+  cosine_similarity float,
+  keyword_score float,
+  literal_score float
+)
+LANGUAGE sql AS
+$$
+${entitySearchStatement({
+  queryText: 'query_text',
+  queryEmbedding: 'query_embedding',
+  matchCount: 'match_count',
+  filter: 'filter',
+  literalWeight: 'literal_weight',
+  fullTextWeight: 'full_text_weight',
+  semanticWeight: 'semantic_weight',
+  rrfK: 'rrf_k',
+  candidateLimit: 'candidate_limit',
+})};
 $$;
 `
 
@@ -1149,7 +1185,8 @@ export const hybridSearch = `${HYBRID_SEARCH_DOCUMENTS_FUNCTION}\n${HYBRID_SEARC
 // ----------------------------------------------------------
 // Search query wrappers calling hybrid_search_* functions
 // ----------------------------------------------------------
-const searchEntitiesQuery = `
+function entitySearchSelect(source: string, scoreCast: string = ''): string {
+  return `
 SELECT
   id,
   project_id AS "projectId",
@@ -1160,12 +1197,42 @@ SELECT
   to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "createdAt",
   to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "updatedAt",
   to_jsonb(metadata) AS metadata,
-  literal_score as "textScore",
-  keyword_score as "keywordScore",
-  cosine_similarity as "vecScore",
-  similarity as "totalScore"
-FROM hybrid_search_entities($1, $2::vector, $3::int, $4::jsonb, $5::float, $6::float, $7::float, $8::int, $9::int);
+  literal_score${scoreCast} as "textScore",
+  keyword_score${scoreCast} as "keywordScore",
+  cosine_similarity${scoreCast} as "vecScore",
+  similarity${scoreCast} as "totalScore"
+FROM ${source};
 `
+}
+
+const searchEntitiesQuery = entitySearchSelect(
+  'hybrid_search_entities($1, $2::vector, $3::int, $4::jsonb, $5::float, $6::float, $7::float, $8::int, $9::int)',
+)
+
+/**
+ * The entity search with a compiled `condition` over `entities` columns, taking the same nine binds
+ * as `searchEntitiesQuery`. It runs inline because a stored function cannot take a compiled
+ * predicate without building SQL inside the database, and a search with no filter never pays for
+ * it. The casts stand in for the function's `RETURNS TABLE` types: pg hands a bare bigint back as a
+ * string.
+ */
+export function filteredEntitySearchQuery(condition: string): string {
+  const statement = entitySearchStatement(
+    {
+      queryText: '$1::text',
+      queryEmbedding: '$2::vector',
+      matchCount: '$3::int',
+      filter: '$4::jsonb',
+      literalWeight: '$5::float',
+      fullTextWeight: '$6::float',
+      semanticWeight: '$7::float',
+      rrfK: '$8::int',
+      candidateLimit: '$9::int',
+    },
+    `\n  AND ${condition}`,
+  )
+  return entitySearchSelect(`(\n${statement}\n) AS hits`, '::float')
+}
 
 const searchDocumentsQuery = `
 SELECT
