@@ -12,6 +12,7 @@ import {
   assertSearchDocumentsForPathsArgs,
   assertSearchEntitiesForKeywordsArgs,
   assertSearchEntitiesForExactArgs,
+  assertRenameProjectIdInput,
 } from '../src/validation'
 
 describe('validation', () => {
@@ -408,5 +409,29 @@ describe('validation', () => {
     // …and accepts a valid one, plus its absence.
     expect(() => assertSearchParams({ query: 'q', candidateLimit: 500 })).not.toThrow()
     expect(() => assertSearchParams({ query: 'q' })).not.toThrow()
+  })
+})
+
+describe('assertRenameProjectIdInput', () => {
+  it.each([
+    { fromId: 'a', toId: 'b' },
+    { fromId: 'a', toId: 'b', dryRun: true },
+    { fromId: 'a', toId: 'b', dryRun: false },
+    { fromId: 'a_b', toId: 'a-b-c' },
+  ])('accepts %j', (input) => {
+    expect(() => assertRenameProjectIdInput(input)).not.toThrow()
+  })
+
+  it.each([
+    [undefined, 'renameProjectId input must be an object'],
+    [[], 'renameProjectId input must be an object'],
+    ['a', 'renameProjectId input must be an object'],
+    [{ toId: 'b' }, 'fromId must be a non-empty string'],
+    [{ fromId: '', toId: 'b' }, 'fromId must be a non-empty string'],
+    [{ fromId: 'a', toId: 3 }, 'toId must be a non-empty string'],
+    [{ fromId: 'a', toId: 'a' }, 'toId must differ from fromId'],
+    [{ fromId: 'a', toId: 'b', dryRun: 1 }, 'dryRun must be a boolean if provided'],
+  ])('rejects %j', (input, message) => {
+    expect(() => assertRenameProjectIdInput(input)).toThrow(new TypeError(message))
   })
 })

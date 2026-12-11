@@ -115,7 +115,7 @@ describe('Migrations', () => {
 
   it('is idempotent (does nothing if already at latest schema)', async () => {
     // Latest version tracks the migrations list; bump this when adding one.
-    const mockDb = createDbMock(8)
+    const mockDb = createDbMock(9)
     vi.mocked(openPostgres).mockResolvedValue(mockDb as any)
 
     await openDatabase({ connectionString: 'postgres://x' })
@@ -246,7 +246,7 @@ describe('Migrations', () => {
     // installs from the single definition in src/sql.ts rather than another copy.
     const m = migrations.find((x) => x.version === 5)
     expect(m?.id).toBe('005-hybrid-search-candidate-limit')
-    expect(migrations.map((x) => x.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
+    expect(migrations.map((x) => x.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9])
   })
 
   it('applies 006 on a database at version 5: the non-indexable column and the hash trigger', async () => {
@@ -292,5 +292,18 @@ describe('Migrations', () => {
     expect(allQueries).toContain(
       'drop function if exists hybrid_search_documents(text, vector, integer, jsonb, float, float, float, float, integer, integer)',
     )
+  })
+
+  it('applies 009 on a database at version 8: set_updated_at honours preserve_updated_at', async () => {
+    const mockDb = createDbMock(8)
+    vi.mocked(openPostgres).mockResolvedValue(mockDb as any)
+
+    await openDatabase({ connectionString: 'postgres://x' })
+
+    const allQueries = queries.join('\n').toLowerCase()
+    expect(migrations.find((x) => x.version === 9)?.id).toBe('009-preserve-updated-at')
+    expect(allQueries).toContain('create or replace function set_updated_at()')
+    expect(allQueries).toContain("current_setting('thefactory.preserve_updated_at', true) = 'on'")
+    expect(allQueries).not.toContain('create table if not exists document_chunks')
   })
 })

@@ -6,6 +6,7 @@ import { migration005 } from './005-hybrid-search-candidate-limit.js'
 import { migration006 } from './006-documents-non-indexable.js'
 import { migration007 } from './007-documents-fingerprint.js'
 import { migration008 } from './008-document-chunks.js'
+import { migration009 } from './009-preserve-updated-at.js'
 import type { Migration } from './types.js'
 
 export const migrations: Migration[] = [
@@ -17,4 +18,5 @@ export const migrations: Migration[] = [
   migration006,
   migration007,
   migration008,
+  migration009,
 ]

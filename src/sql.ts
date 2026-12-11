@@ -635,6 +635,21 @@ export const DOCUMENT_CHUNKS_TABLE = `CREATE TABLE IF NOT EXISTS document_chunks
 CREATE INDEX IF NOT EXISTS document_chunks_document_idx ON document_chunks (document_id);
 CREATE INDEX IF NOT EXISTS document_chunks_content_hash_idx ON document_chunks (content_hash);`
 
+/**
+ * Stamps `updated_at` on every UPDATE, unless the transaction ran `preserveUpdatedAt` (a structural
+ * re-key such as a project rename moves rows without modifying them).
+ */
+export const SET_UPDATED_AT_FUNCTION = `CREATE OR REPLACE FUNCTION set_updated_at()
+RETURNS trigger AS $$
+BEGIN
+  IF current_setting('thefactory.preserve_updated_at', true) = 'on' THEN
+    RETURN NEW;
+  END IF;
+  NEW.updated_at = now();
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;`
+
 // ----------------------------------------------------------
 const schema = `
 -- Enable required extensions
@@ -692,13 +707,7 @@ EXCEPTION WHEN undefined_object THEN
 END$$;
 
 -- Trigger to update updated_at on row modification
-CREATE OR REPLACE FUNCTION set_updated_at()
-RETURNS trigger AS $$
-BEGIN
-  NEW.updated_at = now();
-  RETURN NEW;
-END;
-$$ LANGUAGE plpgsql;
+${SET_UPDATED_AT_FUNCTION}
 
 DROP TRIGGER IF EXISTS documents_set_updated_at ON documents;
 CREATE TRIGGER documents_set_updated_at
@@ -1446,6 +1455,50 @@ const clearDocumentsByProject = `DELETE FROM documents WHERE project_id = ANY($1
 const clearEntitiesByProject = `DELETE FROM entities WHERE project_id = ANY($1::text[]);`
 const clearEntitiesByProjectAndType = `DELETE FROM entities WHERE project_id = ANY($1::text[]) AND type = ANY($2::text[]);`
 
+// Project id rename: $1 is the id rows move from, $2 the id they move to.
+const findProjectIdRenameConflicts = `
+SELECT 'documents' AS "table", f.src, NULL::text AS type, NULL::text AS "externalKey"
+FROM documents f
+WHERE f.project_id = $1::text
+  AND EXISTS (SELECT 1 FROM documents t WHERE t.project_id = $2::text AND t.src = f.src)
+UNION ALL
+SELECT 'entities' AS "table", NULL::text AS src, f.type, f.external_key AS "externalKey"
+FROM entities f
+WHERE f.project_id = $1::text
+  AND f.external_key IS NOT NULL
+  AND EXISTS (
+    SELECT 1 FROM entities t
+    WHERE t.project_id = $2::text AND t.type = f.type AND t.external_key = f.external_key
+  )
+ORDER BY 1, 2, 3, 4;
+`
+
+const countProjectIdRename = `
+SELECT
+  (SELECT count(*) FROM entities WHERE project_id = $1::text)::int AS entities,
+  (SELECT count(*) FROM documents WHERE project_id = $1::text)::int AS documents,
+  (SELECT count(*) FROM document_chunks WHERE project_id = $1::text)::int AS "documentChunks";
+`
+
+const preserveUpdatedAt = `SET LOCAL thefactory.preserve_updated_at = 'on';`
+
+// $1: project id, $2: text[] of top-level content keys that may hold a project reference.
+const selectProjectRenameCandidates = `
+SELECT id, content FROM entities WHERE project_id = $1::text AND content ?| $2::text[];
+`
+
+// $1: jsonb array of { id, content, content_string }.
+const updateRenamedEntityContents = `
+UPDATE entities e
+SET content = v.content, content_string = v.content_string
+FROM jsonb_to_recordset($1::jsonb) AS v(id uuid, content jsonb, content_string text)
+WHERE e.id = v.id;
+`
+
+const moveProjectEntities = `UPDATE entities SET project_id = $2::text WHERE project_id = $1::text;`
+const moveProjectDocuments = `UPDATE documents SET project_id = $2::text WHERE project_id = $1::text;`
+const moveProjectDocumentChunks = `UPDATE document_chunks SET project_id = $2::text WHERE project_id = $1::text;`
+
 // The full entity-shaped projection (every field on the published `Entity` type), shared by the
 // dynamic entity-query builder so its rows match the static SELECTs. Keep in sync with the column
 // list the static entity queries project (asserted by tests/sql-projections.test.ts).
@@ -1512,4 +1565,14 @@ export const SQL = {
   matchDocuments,
   clearDocuments,
   clearDocumentsByProject,
+
+  // Project id rename
+  findProjectIdRenameConflicts,
+  countProjectIdRename,
+  preserveUpdatedAt,
+  selectProjectRenameCandidates,
+  updateRenamedEntityContents,
+  moveProjectEntities,
+  moveProjectDocuments,
+  moveProjectDocumentChunks,
 }

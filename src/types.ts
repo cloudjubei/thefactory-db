@@ -330,3 +330,28 @@ export type SearchEntitiesForExactArgs = {
   types?: string[]
   limit?: number
 }
+
+// ------------------------------
+// Project id rename
+// ------------------------------
+
+export type RenameProjectIdInput = {
+  fromId: string
+  toId: string
+  /** Count what would move and list conflicts, writing nothing. */
+  dryRun?: boolean
+}
+
+/** A row under `fromId` whose unique key is already taken under `toId`. */
+export type ProjectIdRenameConflict =
+  | { table: 'documents'; src: string }
+  | { table: 'entities'; type: string; externalKey: string }
+
+export type ProjectIdRenameCounts = {
+  entities: number
+  documents: number
+  documentChunks: number
+  /** Project references rewritten in the moved entities' content (chat keys, scopes, ledger keys). */
+  contentKeysRewritten: number
+  conflicts: ProjectIdRenameConflict[]
+}
