@@ -71,4 +71,17 @@ describe('openDatabase()', () => {
     const db = await openDatabase({ connectionString: 'test' })
     expect(db.raw()).toBe(mockDbClient)
   })
+
+  it('exposes renameProjectId, running it on the pool it opened', async () => {
+    const db = await openDatabase({ connectionString: 'test' })
+    mockDbClient.query.mockClear()
+    mockDbClient.query.mockResolvedValue({
+      rows: [{ entities: 1, documents: 0, documentChunks: 0, contentKeysRewritten: 0 }],
+    })
+
+    const counts = await db.renameProjectId({ fromId: 'a', toId: 'b', dryRun: true })
+
+    expect(counts.entities).toBe(1)
+    expect(mockDbClient.query).toHaveBeenCalledWith('FAKE_SQL', ['a', 'b'])
+  })
 })

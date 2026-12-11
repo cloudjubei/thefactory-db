@@ -3,6 +3,7 @@
 
 export { openDatabase } from './client/openDatabase.js'
 export type { TheFactoryDb } from './client/types.js'
+export { ProjectIdRenameConflictError } from './client/projects.js'
 export { probeDatabase } from './connection.js'
 export type { ProbeResult } from './connection.js'
 

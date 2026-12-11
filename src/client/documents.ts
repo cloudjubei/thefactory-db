@@ -42,6 +42,7 @@ import {
 } from '../validation.js'
 
 import { createChunkWriter, type PreparedChunk } from './documentChunks.js'
+import { runInTransaction } from './transaction.js'
 
 /** One per batch connection, re-used for each document: a failed write rolls back to it and is undone alone. */
 const DOCUMENT_UPSERT_SAVEPOINT = 'document_upsert'
@@ -87,31 +88,8 @@ export function createDocumentApi({
 }) {
   const chunkWriter = createChunkWriter({ db, embeddingProvider, logger })
 
-  /** Runs `work` in one transaction on a connection of its own, rolling back if it throws. */
-  async function inTransaction<T>(
-    errorMessage: string,
-    work: (client: PoolClient) => Promise<T>,
-  ): Promise<T> {
-    const client = await db.connect()
-    let releaseError: Error | undefined
-    try {
-      await client.query('BEGIN')
-      const result = await work(client)
-      await client.query('COMMIT')
-      return result
-    } catch (e) {
-      logger.error(errorMessage, e)
-      try {
-        await client.query('ROLLBACK')
-      } catch (rollbackErr) {
-        logger.error('documents: ROLLBACK failed', rollbackErr)
-        releaseError = rollbackErr as Error
-      }
-      throw e
-    } finally {
-      client.release(releaseError)
-    }
-  }
+  const inTransaction = <T>(errorMessage: string, work: (client: PoolClient) => Promise<T>) =>
+    runInTransaction({ db, logger, label: 'documents' }, errorMessage, work)
 
   async function addDocument(d: DocumentInput): Promise<Document> {
     assertDocumentInput(d)

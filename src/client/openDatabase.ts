@@ -6,6 +6,7 @@ import { createLocalEmbeddingProvider } from '../utils/embeddings.js'
 
 import { createDocumentApi } from './documents.js'
 import { createEntityApi } from './entities.js'
+import { createProjectApi } from './projects.js'
 import type { TheFactoryDb } from './types.js'
 
 export async function openDatabase(options: OpenDbOptions): Promise<TheFactoryDb> {
@@ -29,6 +30,7 @@ export async function openDatabase(options: OpenDbOptions): Promise<TheFactoryDb
 
   const entityApi = createEntityApi({ db, logger, embeddingProvider })
   const documentApi = createDocumentApi({ db, logger, embeddingProvider })
+  const projectApi = createProjectApi({ db, logger })
 
   async function close(): Promise<void> {
     logger.info('close')
@@ -44,6 +46,7 @@ export async function openDatabase(options: OpenDbOptions): Promise<TheFactoryDb
   return {
     ...entityApi,
     ...documentApi,
+    ...projectApi,
     close,
     raw: () => db,
   }

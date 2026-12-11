@@ -12,6 +12,8 @@ import type {
   EntityPatch,
   EntityWithScore,
   MatchParams,
+  ProjectIdRenameCounts,
+  RenameProjectIdInput,
   SearchDocumentsForExactArgs,
   SearchDocumentsForKeywordsArgs,
   SearchDocumentsForPathsArgs,
@@ -80,6 +82,14 @@ export interface TheFactoryDb {
   searchDocumentsForPaths(args: SearchDocumentsForPathsArgs): Promise<string[]>
   searchDocumentsForKeywords(args: SearchDocumentsForKeywordsArgs): Promise<string[]>
   searchDocumentsForExact(args: SearchDocumentsForExactArgs): Promise<string[]>
+
+  /**
+   * Move every entity, document and document chunk from `fromId` to `toId` in one transaction,
+   * rewriting the moved entities' `content.chatKey` prefixes and `content.scope`. Throws
+   * `ProjectIdRenameConflictError` (writing nothing) when a unique key is already taken under `toId`.
+   * `dryRun` only counts and lists conflicts. A re-run is a no-op.
+   */
+  renameProjectId(input: RenameProjectIdInput): Promise<ProjectIdRenameCounts>
 
   close(): Promise<void>
   raw(): DB

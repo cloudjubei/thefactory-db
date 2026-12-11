@@ -229,3 +229,15 @@ export function assertSearchEntitiesForExactArgs(args: SearchEntitiesForExactArg
     throw new TypeError('Args.types must be an array of strings if provided')
   }
 }
+
+export function assertRenameProjectIdInput(input: unknown): void {
+  if (!isPlainObject(input)) throw new TypeError('renameProjectId input must be an object')
+  const { fromId, toId, dryRun } = input
+  if (typeof fromId !== 'string' || fromId.length === 0)
+    throw new TypeError('fromId must be a non-empty string')
+  if (typeof toId !== 'string' || toId.length === 0)
+    throw new TypeError('toId must be a non-empty string')
+  if (fromId === toId) throw new TypeError('toId must differ from fromId')
+  if (dryRun !== undefined && typeof dryRun !== 'boolean')
+    throw new TypeError('dryRun must be a boolean if provided')
+}
