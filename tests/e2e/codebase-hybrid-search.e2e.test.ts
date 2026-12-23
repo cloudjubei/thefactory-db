@@ -107,7 +107,7 @@ function collectProjectFiles(root: string): string[] {
       'src/client/entities.ts',
       'src/types.ts',
       'src/migrations/001-init.ts',
-      'src/utils/embeddings.ts',
+      'src/client/entityQuery.ts',
     ])
   })
 

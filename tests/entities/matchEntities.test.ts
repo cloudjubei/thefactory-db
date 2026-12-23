@@ -125,7 +125,9 @@ describe('Entities.matchEntities', () => {
       const [sql, params] = mockDbClient.query.mock.calls.at(-1)
       // Real compiled SQL (not the mocked 'FAKE_SQL') with the numeric predicate.
       expect(sql).toContain('FROM entities')
-      expect(sql).toContain('(content #>> $2::text[])::numeric > $3::numeric')
+      expect(sql).toContain(
+        "((CASE WHEN jsonb_typeof(content #> $2::text[]) = 'number' THEN (content #>> $2::text[])::numeric END) > $3::numeric)",
+      )
       expect(params).toEqual([['p1'], ['metrics', 'total_return_pct'], 0, 50])
       expect(result).toEqual([{ id: '1' }])
     })

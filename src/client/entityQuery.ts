@@ -1,8 +1,19 @@
+import { createHash } from 'node:crypto'
+
 import { entitySelectColumns, filteredEntitySearchQuery } from '../sql.js'
 import type { EntityFieldPredicate, EntityFilter, EntitySort, MatchParams } from '../types.js'
 
 /** A compiled SQL statement: parameterised text plus its positional bind values. */
 export type BuiltQuery = { text: string; params: unknown[] }
+
+/** The statements that keep one sort index on `entities`: its name, how to build it, how to rebuild it. */
+export type EntitySortIndexSql = { name: string; create: string; reindex: string }
+
+/** Whether the index named `$1` exists, and whether a finished build left it usable. */
+export const ENTITY_INDEX_STATE_SQL =
+  'SELECT i.indisvalid AS valid FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid WHERE c.relname = $1'
+
+const ENTITY_TYPE_LITERAL = /^[A-Za-z0-9_.:-]+$/
 
 const NUMERIC_OPS = new Set(['<', '<=', '>=', '>'])
 const KNOWN_OPS = new Set(['<', '<=', '=', '!=', '>=', '>', 'contains', 'exists', 'hasPrefix'])
@@ -17,6 +28,22 @@ function fieldPath(field: string): string[] {
     if (!FIELD_SEGMENT.test(seg)) throw new Error(`entity filter: unsafe field segment "${seg}"`)
   }
   return segs
+}
+
+/** A stable tiebreak so pagination never repeats or drops a row between pages. */
+const SORT_TIEBREAK = ['updated_at DESC', 'id ASC']
+
+/**
+ * The one numeric reading of a content field: queries compare and order by this exact expression, and a
+ * sort index is built on it, so the planner can answer a range filter and its ordering from that index.
+ */
+function numericFieldSql(path: string): string {
+  return `(CASE WHEN jsonb_typeof(content #> ${path}::text[]) = 'number' THEN (content #>> ${path}::text[])::numeric END)`
+}
+
+function sortTermSql(sort: EntitySort, path: string): string {
+  const expr = sort.numeric ? numericFieldSql(path) : `(content #>> ${path}::text[])`
+  return `${expr} ${sort.direction === 'asc' ? 'ASC' : 'DESC'} NULLS LAST`
 }
 
 function isFieldPredicate(filter: EntityFilter): filter is EntityFieldPredicate {
@@ -43,7 +70,12 @@ function compileHasPrefix(path: string, prefix: unknown, params: Params): string
   return `jsonb_path_exists(content #> ${path}::text[], ${jsonPath}::jsonpath, ${vars}::jsonb, true)`
 }
 
-function compilePredicate(pred: EntityFieldPredicate, params: Params): string {
+/**
+ * A number test is bare at heart, unknown for a field that is not a number, which a WHERE drops the same
+ * as false, and the bare form is what lets the planner read the range off a sort index. Under a NOT the
+ * two part ways, so there the field must also be a number, as it always had to be.
+ */
+function compilePredicate(pred: EntityFieldPredicate, params: Params, negated: boolean): string {
   if (!KNOWN_OPS.has(pred.op)) throw new Error(`entity filter: unknown operator "${pred.op}"`)
   const path = params.add(fieldPath(pred.field))
   if (pred.op === 'hasPrefix') return compileHasPrefix(path, pred.value, params)
@@ -56,7 +88,10 @@ function compilePredicate(pred: EntityFieldPredicate, params: Params): string {
   if (numeric) {
     const v = params.add(Number(pred.value))
     const cmp = pred.op === '=' ? '=' : pred.op === '!=' ? '<>' : pred.op
-    return `(jsonb_typeof(content #> ${path}::text[]) = 'number' AND (content #>> ${path}::text[])::numeric ${cmp} ${v}::numeric)`
+    const test = `${numericFieldSql(path)} ${cmp} ${v}::numeric`
+    return negated
+      ? `(jsonb_typeof(content #> ${path}::text[]) = 'number' AND ${test})`
+      : `(${test})`
   }
   const v = params.add(typeof pred.value === 'boolean' ? String(pred.value) : pred.value)
   if (pred.op === '=') return `(content #>> ${path}::text[]) = ${v}`
@@ -65,17 +100,17 @@ function compilePredicate(pred: EntityFieldPredicate, params: Params): string {
   throw new Error(`entity filter: operator "${pred.op}" needs a numeric value`)
 }
 
-function compileFilter(filter: EntityFilter, params: Params): string {
-  if (isFieldPredicate(filter)) return compilePredicate(filter, params)
+function compileFilter(filter: EntityFilter, params: Params, negated = false): string {
+  if (isFieldPredicate(filter)) return compilePredicate(filter, params, negated)
   if ('and' in filter) {
     if (!filter.and.length) return '(TRUE)'
-    return `(${filter.and.map((f) => compileFilter(f, params)).join(' AND ')})`
+    return `(${filter.and.map((f) => compileFilter(f, params, negated)).join(' AND ')})`
   }
   if ('or' in filter) {
     if (!filter.or.length) return '(FALSE)'
-    return `(${filter.or.map((f) => compileFilter(f, params)).join(' OR ')})`
+    return `(${filter.or.map((f) => compileFilter(f, params, negated)).join(' OR ')})`
   }
-  if ('not' in filter) return `(NOT ${compileFilter(filter.not, params)})`
+  if ('not' in filter) return `(NOT ${compileFilter(filter.not, params, true)})`
   throw new Error('entity filter: node is neither a predicate nor and/or/not')
 }
 
@@ -132,15 +167,29 @@ function orderByClause(orderBy: EntitySort[] | undefined, params: Params): strin
   const terms: string[] = []
   for (const sort of orderBy ?? []) {
     const path = params.add(fieldPath(sort.field))
-    const dir = sort.direction === 'asc' ? 'ASC' : 'DESC'
-    const expr = sort.numeric
-      ? `(CASE WHEN jsonb_typeof(content #> ${path}::text[]) = 'number' THEN (content #>> ${path}::text[])::numeric END)`
-      : `(content #>> ${path}::text[])`
-    terms.push(`${expr} ${dir} NULLS LAST`)
+    terms.push(sortTermSql(sort, path))
   }
-  // A stable tiebreak so pagination never repeats or drops a row between pages.
-  terms.push('updated_at DESC', 'id ASC')
+  terms.push(...SORT_TIEBREAK)
   return terms.join(', ')
+}
+
+/**
+ * The partial index that lets a match on one entity type, ordered by `sort` alone, walk rows in order
+ * instead of sorting them, and answer a numeric range filter on the same field. Its terms are the match
+ * query's own ORDER BY terms with the path written out, so the planner recognises them. Built
+ * concurrently, so writes to `entities` carry on meanwhile.
+ */
+export function buildEntitySortIndexSql(type: string, sort: EntitySort): EntitySortIndexSql {
+  if (!ENTITY_TYPE_LITERAL.test(type)) throw new Error(`entity sort index: unsafe type "${type}"`)
+  const path = `'{${fieldPath(sort.field).join(',')}}'`
+  const key = JSON.stringify([type, sort.field, sort.direction === 'asc', Boolean(sort.numeric)])
+  const name = `entities_sort_${createHash('sha256').update(key).digest('hex').slice(0, 16)}`
+  const terms = [sortTermSql(sort, path), ...SORT_TIEBREAK].join(', ')
+  return {
+    name,
+    create: `CREATE INDEX CONCURRENTLY IF NOT EXISTS ${name} ON entities (${terms}) WHERE type = '${type}'`,
+    reindex: `REINDEX INDEX CONCURRENTLY ${name}`,
+  }
 }
 
 /**

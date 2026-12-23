@@ -10,6 +10,7 @@ import type {
   Entity,
   EntityInput,
   EntityPatch,
+  EntitySort,
   EntityWithScore,
   MatchParams,
   ProjectIdRenameCounts,
@@ -43,6 +44,12 @@ export interface TheFactoryDb {
     options?: MatchParams,
   ): Promise<number>
   clearEntities(filter: { projectIds: string[]; types?: string[] }): Promise<void>
+  /**
+   * Keep an index that lets `matchEntities` on `type`, ordered by `sort` alone, read rows in order and
+   * answer a numeric range filter on that field, instead of scanning and sorting the table. Builds it
+   * without blocking writes the first time, rebuilds it if a build was cut short, else does nothing.
+   */
+  ensureEntitySortIndex(type: string, sort: EntitySort): Promise<void>
 
   searchEntitiesForKeywords(args: SearchEntitiesForKeywordsArgs): Promise<string[]>
   searchEntitiesForExact(args: SearchEntitiesForExactArgs): Promise<string[]>

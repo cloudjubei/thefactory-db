@@ -4,6 +4,7 @@ import {
   buildEntityMatchQuery,
   buildEntityCountQuery,
   buildEntitySearchQuery,
+  buildEntitySortIndexSql,
 } from '../../src/client/entityQuery'
 
 describe('entityQuery — buildEntityMatchQuery', () => {
@@ -48,8 +49,9 @@ describe('entityQuery — buildEntityMatchQuery', () => {
       where: { field: 'metrics.total_return_pct', op: '>', value: 0 },
       limit: 10,
     })
-    expect(q.text).toContain("jsonb_typeof(content #> $1::text[]) = 'number'")
-    expect(q.text).toContain('(content #>> $1::text[])::numeric > $2::numeric')
+    expect(q.text).toContain(
+      "((CASE WHEN jsonb_typeof(content #> $1::text[]) = 'number' THEN (content #>> $1::text[])::numeric END) > $2::numeric)",
+    )
     expect(q.params[0]).toEqual(['metrics', 'total_return_pct'])
     expect(q.params[1]).toBe(0)
   })
@@ -155,12 +157,34 @@ describe('entityQuery — buildEntityMatchQuery', () => {
     expect(q.params).toEqual([['name'], 'swan', 10])
   })
 
+  it('compares a number field with the very expression it is ordered by, so one index serves both', () => {
+    const q = buildEntityMatchQuery(undefined, {
+      where: { field: 'recordedAt', op: '>=', value: 5 },
+      orderBy: [{ field: 'recordedAt', direction: 'asc', numeric: true }],
+      limit: 10,
+    })
+    const sortExpr = q.text.split('ORDER BY ')[1].split(' ASC NULLS LAST')[0]
+    expect(q.text).toContain(`${sortExpr.replaceAll('$3', '$1')} >= $2::numeric`)
+  })
+
+  it('keeps a negated number test false, not unknown, for a field that is not a number', () => {
+    const q = buildEntityMatchQuery(undefined, {
+      where: { not: { or: [{ field: 'a', op: '>', value: 1 }] } },
+      limit: 10,
+    })
+    expect(q.text).toContain(
+      "(NOT ((jsonb_typeof(content #> $1::text[]) = 'number' AND (CASE WHEN jsonb_typeof(content #> $1::text[]) = 'number' THEN (content #>> $1::text[])::numeric END) > $2::numeric)))",
+    )
+  })
+
   it('compiles numeric and text inequality (!=)', () => {
     const numeric = buildEntityMatchQuery(undefined, {
       where: { field: 'objective', op: '!=', value: 0 },
       limit: 10,
     })
-    expect(numeric.text).toContain('(content #>> $1::text[])::numeric <> $2::numeric')
+    expect(numeric.text).toContain(
+      "((CASE WHEN jsonb_typeof(content #> $1::text[]) = 'number' THEN (content #>> $1::text[])::numeric END) <> $2::numeric)",
+    )
     const text = buildEntityMatchQuery(undefined, {
       where: { field: 'status', op: '!=', value: 'ok' },
       limit: 10,
@@ -276,7 +300,9 @@ describe('entityQuery — buildEntityCountQuery', () => {
     })
     expect(q.text).toMatch(/SELECT count\(\*\)::int AS count FROM entities/i)
     expect(q.text).toContain('project_id = ANY($1::text[])')
-    expect(q.text).toContain('(content #>> $2::text[])::numeric > $3::numeric')
+    expect(q.text).toContain(
+      "((CASE WHEN jsonb_typeof(content #> $2::text[]) = 'number' THEN (content #>> $2::text[])::numeric END) > $3::numeric)",
+    )
     expect(q.text).not.toMatch(/LIMIT|OFFSET|ORDER BY/)
     expect(q.params).toEqual([['p1'], ['objective'], 0])
   })
@@ -366,7 +392,7 @@ describe('entityQuery — buildEntitySearchQuery', () => {
       or: [where, { not: { field: 'price', op: '>', value: 5 } }],
     })
     expect(q.text).toContain(
-      "AND ((content #>> $10::text[]) = $11 OR (NOT (jsonb_typeof(content #> $12::text[]) = 'number' AND (content #>> $12::text[])::numeric > $13::numeric)))",
+      "AND ((content #>> $10::text[]) = $11 OR (NOT (jsonb_typeof(content #> $12::text[]) = 'number' AND (CASE WHEN jsonb_typeof(content #> $12::text[]) = 'number' THEN (content #>> $12::text[])::numeric END) > $13::numeric)))",
     )
   })
 
@@ -381,5 +407,56 @@ describe('entityQuery — buildEntitySearchQuery', () => {
     expect(() =>
       buildEntitySearchQuery(binds, { field: `a'); DROP TABLE entities; --`, op: 'exists' }),
     ).toThrow(/unsafe field segment/)
+  })
+})
+
+describe('entityQuery — buildEntitySortIndexSql', () => {
+  const sort = { field: 'recordedAt', direction: 'asc' as const, numeric: true }
+
+  it('indexes the very terms a match query orders by, path spelled out, for that type only', () => {
+    const q = buildEntityMatchQuery(undefined, {
+      types: ['ledger-entry'],
+      orderBy: [sort],
+      limit: 10,
+    })
+    const orderTerms = q.text.split('ORDER BY ')[1].split('\nLIMIT')[0]
+    const { create } = buildEntitySortIndexSql('ledger-entry', sort)
+    expect(create).toMatch(
+      /^CREATE INDEX CONCURRENTLY IF NOT EXISTS entities_sort_[0-9a-f]{16} ON entities /,
+    )
+    expect(create).toContain(`(${orderTerms.replaceAll('$2', "'{recordedAt}'")})`)
+    expect(create).toMatch(/ WHERE type = 'ledger-entry'$/)
+  })
+
+  it('spells a nested path and a text, descending sort the way the query does', () => {
+    const nested = { field: 'metrics.total', direction: 'desc' as const }
+    const q = buildEntityMatchQuery(undefined, { orderBy: [nested], limit: 10 })
+    const orderTerms = q.text.split('ORDER BY ')[1].split('\nLIMIT')[0]
+    const { create } = buildEntitySortIndexSql('run', nested)
+    expect(create).toContain(`(${orderTerms.replaceAll('$1', "'{metrics,total}'")})`)
+  })
+
+  it('names each type and sort apart, within the length Postgres keeps', () => {
+    const names = [
+      buildEntitySortIndexSql('a', sort).name,
+      buildEntitySortIndexSql('b', sort).name,
+      buildEntitySortIndexSql('a', { ...sort, field: 'other' }).name,
+      buildEntitySortIndexSql('a', { ...sort, numeric: false }).name,
+      buildEntitySortIndexSql('a', { ...sort, direction: 'desc' }).name,
+    ]
+    expect(new Set(names).size).toBe(names.length)
+    expect(buildEntitySortIndexSql('a', sort).name).toBe(names[0])
+    for (const name of names) expect(name.length).toBeLessThanOrEqual(63)
+  })
+
+  it('rebuilds by that name, concurrently', () => {
+    const { name, reindex } = buildEntitySortIndexSql('a', sort)
+    expect(reindex).toBe(`REINDEX INDEX CONCURRENTLY ${name}`)
+  })
+
+  it('refuses a type or field that could break out of the statement', () => {
+    expect(() => buildEntitySortIndexSql("a'; DROP TABLE entities; --", sort)).toThrow(/type/)
+    expect(() => buildEntitySortIndexSql('', sort)).toThrow(/type/)
+    expect(() => buildEntitySortIndexSql('a', { ...sort, field: "x'y" })).toThrow(/field/)
   })
 })

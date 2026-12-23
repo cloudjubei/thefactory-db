@@ -5,6 +5,7 @@ import type {
   Entity,
   EntityInput,
   EntityPatch,
+  EntitySort,
   EntityWithScore,
   MatchParams,
   SearchEntitiesForExactArgs,
@@ -27,6 +28,8 @@ import {
   buildEntityCountQuery,
   buildEntityMatchQuery,
   buildEntitySearchQuery,
+  buildEntitySortIndexSql,
+  ENTITY_INDEX_STATE_SQL,
 } from './entityQuery.js'
 
 export function createEntityApi({
@@ -320,6 +323,20 @@ export function createEntityApi({
     return ((r.rows ?? []) as Array<{ id: string }>).map((x) => x.id)
   }
 
+  async function ensureEntitySortIndex(type: string, sort: EntitySort): Promise<void> {
+    const index = buildEntitySortIndexSql(type, sort)
+    const r = await db.query(ENTITY_INDEX_STATE_SQL, [index.name])
+    const state = (r.rows as Array<{ valid: boolean }>)[0]
+    if (state?.valid) return
+    logger.info('ensureEntitySortIndex', {
+      type,
+      field: sort.field,
+      name: index.name,
+      rebuild: !!state,
+    })
+    await db.query(state ? index.reindex : index.create)
+  }
+
   return {
     addEntity,
     upsertEntity,
@@ -331,6 +348,7 @@ export function createEntityApi({
     matchEntities,
     countEntities,
     clearEntities,
+    ensureEntitySortIndex,
     searchEntitiesForKeywords,
     searchEntitiesForExact,
   }
